@@ -9,16 +9,34 @@ Kotlin + Jetpack Compose, Firebase (login e banco em tempo real) e mapa do OpenS
 ## O que ele faz
 
 - **Círculos**: crie um grupo (Família, Namorada, Amigos…) e convide pessoas com um código de 6 letras.
-- **Mapa ao vivo**: cada pessoa aparece com a inicial, o lugar onde está, se está parada, andando ou dirigindo, e há quanto tempo foi a última atualização.
-- **Bateria**: mostra a porcentagem e se está carregando (fica vermelha abaixo de 20%).
-- **Lugares com alerta**: cadastre Casa, Faculdade, Trabalho… O círculo recebe uma notificação quando alguém chega ou sai.
+- **Mapa ao vivo**: cada pessoa aparece com a foto (ou a inicial), o lugar onde está, se está parada, andando ou dirigindo, e há quanto tempo atualizou.
+- **Satélite e modo noturno**: alterne entre mapa padrão e satélite (com nomes de ruas); tema claro, escuro ou automático, com mapa escuro.
+- **Ficha da pessoa**: toque na pessoa para ver bateria e status, traçar a **rota até ela** (carro ou a pé), abrir no **Google Maps**, ver o trajeto do dia ou **salvar o local dela como lugar**.
+- **Lugares com alerta**: cadastre Casa, Faculdade, Trabalho… com mira precisa, busca de endereço e raio a partir de 50 m. O círculo recebe aviso quando alguém chega ou sai.
+- **Explorar**: guia de lugares perto de você (farmácia, mercado, restaurante, posto…) ou busca livre, com rota, Google Maps e "salvar como lugar".
 - **Botão SOS**: envia um alerta com a sua localização para todos os seus círculos, com som de alarme.
-- **Histórico de trajetos**: veja por onde a pessoa passou em cada um dos últimos 7 dias.
-- **Atividade**: lista de chegadas, saídas e SOS do círculo.
+- **Histórico de trajetos**: últimos 7 dias, ajustado às ruas.
+- **Perfil e ajustes**: foto de perfil, nome, tema e tipo de mapa.
 - **Pausar**: você pode pausar o compartilhamento a qualquer momento e continua recebendo os alertas.
 
 Enquanto compartilha, o app mostra um aviso fixo na barra de notificações. Ninguém é rastreado sem saber:
 só aparece no mapa quem entrou no círculo com o próprio celular.
+
+### Serviços gratuitos usados
+
+| Para quê | Serviço |
+|---|---|
+| Mapa padrão | OpenStreetMap |
+| Mapa escuro | CARTO Dark Matter |
+| Satélite e nomes de ruas | Esri World Imagery / Reference |
+| Trajeto ajustado às ruas | OSRM (router.project-osrm.org) |
+| Rotas de carro e a pé | routing.openstreetmap.de |
+| Busca de endereços | Nominatim (OpenStreetMap) |
+| Guia de lugares | Overpass API (OpenStreetMap) |
+
+São serviços públicos de uso justo, bons para um app pessoal ou entre amigos. Para publicar na Play Store
+com muita gente, o ideal é trocar por planos próprios (ex.: Mapbox, Google Maps Platform).
+A foto de perfil fica no próprio Firestore (pequena, ~20 KB), porque o Firebase Storage exige o plano pago.
 
 ## Configurar o Firebase (uma vez só, ~10 min)
 
@@ -89,8 +107,9 @@ app/src/main/java/com/netero/elo/
 
 **Detalhes:**
 
-- A localização é pedida a cada ~1 minuto, mas só é gravada se a pessoa andou 25 m, mudou de status
-  ou de lugar, ou se passaram 3 minutos. Isso economiza bateria e o limite do plano grátis.
+- Parado, o GPS é lido a cada ~1 minuto; em movimento, a cada 5–10 segundos, para o trajeto seguir as ruas.
+  A posição no mapa do círculo é gravada no máximo a cada 30 s em movimento (ou a cada 3 min parado), e o
+  histórico vai em lotes de até 2 minutos num documento só. Isso economiza bateria e o limite do plano grátis.
 - A chegada/saída é calculada no próprio celular, com uma margem de 40 m para não ficar
   "entrando e saindo" na borda do lugar. Leituras imprecisas (mais de 150 m de erro) são ignoradas.
 - Os alertas chegam pelo próprio serviço do app, que escuta os eventos do círculo. Por isso não
@@ -99,7 +118,6 @@ app/src/main/java/com/netero/elo/
 
 ## Ideias para próximas versões
 
-- Foto de perfil no marcador
 - Detecção de batida de carro / queda
 - Chat do círculo
-- Modo escuro
+- Alerta de bateria fraca para o círculo
