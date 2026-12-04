@@ -1,6 +1,7 @@
 package com.netero.elo.data
 
 import android.content.Context
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
@@ -79,7 +80,15 @@ object Repo {
             ?: auth.currentUser?.email?.substringBefore("@")
             ?: "Alguém"
 
-    fun friendlyError(e: Throwable): String = when (e) {
+    fun friendlyError(e: Throwable): String = when {
+        e is FirebaseNetworkException ->
+            "Sem conexão com a internet. Confira o Wi-Fi ou os dados móveis e tente de novo."
+        e.message?.contains("CONFIGURATION_NOT_FOUND") == true ->
+            "O login por e-mail ainda não foi ativado no Firebase."
+        else -> friendlyErrorByType(e)
+    }
+
+    private fun friendlyErrorByType(e: Throwable): String = when (e) {
         is FirebaseAuthWeakPasswordException -> "Senha fraca: use pelo menos 6 caracteres."
         is FirebaseAuthUserCollisionException -> "Já existe uma conta com esse e-mail."
         is FirebaseAuthInvalidUserException -> "Não encontramos uma conta com esse e-mail."
@@ -88,7 +97,7 @@ object Repo {
             FirebaseFirestoreException.Code.PERMISSION_DENIED ->
                 "Sem permissão no banco. Confira se as regras do Firestore foram publicadas."
             FirebaseFirestoreException.Code.UNAVAILABLE ->
-                "Sem conexão com o servidor. Tente de novo."
+                "Sem conexão com o banco de dados. Confira a internet e se o Firestore foi criado no Firebase."
             else -> e.message ?: "Erro no banco de dados."
         }
         else -> e.message ?: "Algo deu errado."
