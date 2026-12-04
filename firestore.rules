@@ -1,0 +1,91 @@
+rules_version = '2';
+
+// Regras do Elo: cada pessoa só vê quem está nos mesmos círculos que ela.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function circleDoc(circleId) {
+      return get(/databases/$(database)/documents/circles/$(circleId));
+    }
+
+    function isMember(circleId) {
+      return signedIn() && request.auth.uid in circleDoc(circleId).data.memberIds;
+    }
+
+    // As duas pessoas têm pelo menos um círculo em comum?
+    function sharesCircle(otherUid) {
+      let mine = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('circleIds', []);
+      let theirs = get(/databases/$(database)/documents/users/$(otherUid)).data.get('circleIds', []);
+      return mine.hasAny(theirs);
+    }
+
+    // Ao gravar circleIds no próprio perfil, só pode acrescentar um círculo
+    // do qual a pessoa já faz parte de verdade.
+    function circleIdsOk(added) {
+      return added.size() == 0
+        || (added.size() == 1 && request.auth.uid in circleDoc(added[0]).data.memberIds);
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || sharesCircle(uid));
+      allow create: if signedIn() && request.auth.uid == uid
+        && circleIdsOk(request.resource.data.get('circleIds', []));
+      allow update: if signedIn() && request.auth.uid == uid
+        && circleIdsOk(request.resource.data.get('circleIds', [])
+             .removeAll(resource.data.get('circleIds', [])));
+
+      // Histórico de trajetos
+      match /points/{pointId} {
+        allow read: if signedIn() && (request.auth.uid == uid || sharesCircle(uid));
+        allow create, delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // Código de convite -> círculo. Só dá para abrir sabendo o código.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow create: if isMember(request.resource.data.circleId);
+    }
+
+    match /circles/{circleId} {
+      allow read: if signedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if signedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid];
+
+      allow update: if signedIn() && (
+        // entrar: só pode se acrescentar
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+          && request.resource.data.memberIds == resource.data.memberIds.concat([request.auth.uid]))
+        ||
+        // sair: só pode se remover
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+          && request.auth.uid in resource.data.memberIds
+          && request.resource.data.memberIds == resource.data.memberIds.removeAll([request.auth.uid]))
+        ||
+        // dono pode renomear
+        (request.auth.uid == resource.data.ownerId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name']))
+      );
+
+      match /members/{memberUid} {
+        allow read: if isMember(circleId);
+        allow write: if isMember(circleId) && request.auth.uid == memberUid;
+      }
+
+      match /places/{placeId} {
+        allow read, write: if isMember(circleId);
+      }
+
+      match /events/{eventId} {
+        allow read: if isMember(circleId);
+        allow create: if isMember(circleId) && request.resource.data.uid == request.auth.uid;
+      }
+    }
+  }
+}

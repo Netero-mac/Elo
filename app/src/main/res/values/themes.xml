@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="elo_teal">#1F5F5B</color>
+    <color name="elo_cream">#F7F4EE</color>
+
+    <style name="Theme.Elo" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/elo_cream</item>
+        <item name="android:colorAccent">@color/elo_teal</item>
+    </style>
+</resources>
