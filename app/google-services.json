@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "239912755275",
+    "project_id": "elo1-341ee",
+    "storage_bucket": "elo1-341ee.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:239912755275:android:2ca60e0367708195d9adce",
+        "android_client_info": {
+          "package_name": "com.netero.elo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBNNKRhHgytyj5xLuVOQERXLBF3E7vwkA4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
