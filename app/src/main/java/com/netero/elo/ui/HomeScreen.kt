@@ -139,6 +139,14 @@ fun HomeScreen(
         }
     }
 
+    // Conserta círculos criados pela metade (ex.: sem código de convite válido)
+    LaunchedEffect(circles.map { it.id to it.code }) {
+        try {
+            Repo.repairCircles(ctx, circles)
+        } catch (_: Exception) {
+        }
+    }
+
     val members = rememberLive(circle.id, { Repo.membersQuery(circle.id) }) { it.toMember() }.dataOrEmpty()
     val places = rememberLive(circle.id, { Repo.placesQuery(circle.id) }) { it.toPlace() }.dataOrEmpty()
 

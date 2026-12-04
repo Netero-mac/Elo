@@ -15,7 +15,9 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.netero.elo.util.Prefs
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 /**
  * Tudo que fala com o Firebase fica aqui.
@@ -110,7 +112,12 @@ object Repo {
 
     private fun newCode(): String = (1..6).map { CODE_CHARS.random() }.joinToString("")
 
-    suspend fun createCircle(ctx: Context, name: String): String {
+    /*
+     * Criar/entrar roda em NonCancellable: assim que o círculo aparece na lista, a tela de
+     * "Monte seu primeiro círculo" sai de cena e cancelaria a operação no meio, deixando o
+     * círculo sem código de convite. Agora tudo vai até o fim.
+     */
+    suspend fun createCircle(ctx: Context, name: String): String = withContext(NonCancellable) {
         val me = uid ?: error("Faça login primeiro.")
         var code = newCode()
         repeat(5) {
@@ -129,10 +136,10 @@ object Repo {
         db.collection("invites").document(code)
             .set(mapOf("circleId" to ref.id, "circleName" to name)).await()
         afterJoin(ctx, ref.id)
-        return ref.id
+        ref.id
     }
 
-    suspend fun joinCircle(ctx: Context, rawCode: String): String {
+    suspend fun joinCircle(ctx: Context, rawCode: String): String = withContext(NonCancellable) {
         val me = uid ?: error("Faça login primeiro.")
         val code = rawCode.trim().uppercase()
         if (code.length != 6) error("O código tem 6 letras/números.")
@@ -150,7 +157,7 @@ object Repo {
             }
         }
         afterJoin(ctx, circleId)
-        return circleId
+        circleId
     }
 
     private suspend fun afterJoin(ctx: Context, circleId: String) {
@@ -163,6 +170,41 @@ object Repo {
                 SetOptions.merge()
             ).await()
         Prefs.setSelectedCircle(ctx, circleId)
+    }
+
+    /**
+     * Conserta círculos que ficaram pela metade (sem convite, fora do perfil ou sem o
+     * documento do membro). Roda ao abrir o mapa; não faz nada se estiver tudo certo.
+     */
+    suspend fun repairCircles(ctx: Context, circles: List<Circle>) {
+        val me = uid ?: return
+        val mine = users().document(me).get().await()
+        val listed = (mine.get("circleIds") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        for (c in circles) {
+            try {
+                if (c.id !in listed) {
+                    users().document(me)
+                        .set(mapOf("circleIds" to FieldValue.arrayUnion(c.id)), SetOptions.merge()).await()
+                }
+                val member = circleRef(c.id).collection("members").document(me).get().await()
+                if (!member.exists()) {
+                    circleRef(c.id).collection("members").document(me)
+                        .set(
+                            mapOf("name" to myName(ctx), "sharing" to Prefs.isSharing(ctx)),
+                            SetOptions.merge()
+                        ).await()
+                }
+                if (c.code.isNotEmpty()) {
+                    val invite = db.collection("invites").document(c.code).get().await()
+                    if (!invite.exists()) {
+                        db.collection("invites").document(c.code)
+                            .set(mapOf("circleId" to c.id, "circleName" to c.name)).await()
+                    }
+                }
+            } catch (_: Exception) {
+                // sem internet ou sem permissão: tenta de novo na próxima vez
+            }
+        }
     }
 
     suspend fun leaveCircle(circleId: String) {
