@@ -6,6 +6,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,18 +33,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddLocation
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,7 +63,10 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
@@ -70,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -94,6 +107,7 @@ import com.netero.elo.data.Repo
 import com.netero.elo.data.toMember
 import com.netero.elo.data.toPlace
 import com.netero.elo.service.LocationService
+import com.netero.elo.util.ExternalMaps
 import com.netero.elo.util.Perms
 import com.netero.elo.util.Prefs
 import kotlinx.coroutines.launch
@@ -103,9 +117,18 @@ import org.osmdroid.views.overlay.infowindow.InfoWindow
 sealed interface Screen {
     data object Home : Screen
     data object Places : Screen
-    data object AddPlace : Screen
+    /** Novo lugar (place = null) ou edição. lat/lng/name sugerem um ponto inicial. */
+    data class PlaceEditor(
+        val place: Place? = null,
+        val lat: Double = 0.0,
+        val lng: Double = 0.0,
+        val name: String = ""
+    ) : Screen
     data object Feed : Screen
     data class History(val uid: String, val name: String) : Screen
+    data object Profile : Screen
+    data class Route(val name: String, val lat: Double, val lng: Double) : Screen
+    data object Explore : Screen
 }
 
 /** Para onde levar o mapa: uma pessoa ou um ponto (ex.: local de um SOS). */
@@ -122,8 +145,20 @@ fun HomeScreen(
     val ctx = LocalContext.current
     var selectedId by rememberSaveable { mutableStateOf(Prefs.selectedCircle(ctx)) }
     val circle = circles.firstOrNull { it.id == selectedId } ?: circles.first()
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var focus by remember { mutableStateOf<FocusTarget?>(null) }
+
+    // Pilha de telas: voltar desempilha
+    val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+    val screen = stack.last()
+    fun go(s: Screen) {
+        stack.add(s)
+    }
+    fun back() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+    fun home() {
+        while (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
 
     // Toque numa notificação (SOS, chegada, saída) abre o mapa na pessoa
     val request = openRequest.value
@@ -134,7 +169,7 @@ fun HomeScreen(
                 Prefs.setSelectedCircle(ctx, request.circleId)
             }
             focus = FocusTarget(request.memberUid, request.lat, request.lng)
-            screen = Screen.Home
+            home()
             openRequest.value = null
         }
     }
@@ -149,10 +184,9 @@ fun HomeScreen(
 
     val members = rememberLive(circle.id, { Repo.membersQuery(circle.id) }) { it.toMember() }.dataOrEmpty()
     val places = rememberLive(circle.id, { Repo.placesQuery(circle.id) }) { it.toPlace() }.dataOrEmpty()
+    val photos = rememberPhotos(members)
 
-    BackHandler(enabled = screen != Screen.Home) {
-        screen = if (screen == Screen.AddPlace) Screen.Places else Screen.Home
-    }
+    BackHandler(enabled = stack.size > 1) { back() }
 
     when (val s = screen) {
         Screen.Home -> MapHome(
@@ -160,6 +194,7 @@ fun HomeScreen(
             circle = circle,
             members = members,
             places = places,
+            photos = photos,
             focus = focus,
             onFocusHandled = { focus = null },
             onSelectCircle = { id ->
@@ -167,24 +202,43 @@ fun HomeScreen(
                 Prefs.setSelectedCircle(ctx, id)
             },
             onAddCircle = onAddCircle,
-            onOpen = { screen = it }
+            onOpen = { go(it) }
         )
         Screen.Places -> PlacesScreen(
             circle = circle,
             places = places,
-            onBack = { screen = Screen.Home },
-            onAdd = { screen = Screen.AddPlace }
+            onBack = { back() },
+            onAdd = { go(Screen.PlaceEditor()) },
+            onEdit = { p -> go(Screen.PlaceEditor(place = p)) }
         )
-        Screen.AddPlace -> AddPlaceScreen(circle = circle, onBack = { screen = Screen.Places })
+        is Screen.PlaceEditor -> PlaceEditorScreen(
+            circle = circle,
+            existing = s.place,
+            startLat = s.lat,
+            startLng = s.lng,
+            startName = s.name,
+            onBack = { back() }
+        )
         Screen.Feed -> FeedScreen(
             circle = circle,
-            onBack = { screen = Screen.Home },
+            onBack = { back() },
             onOpen = { target ->
                 focus = target
-                screen = Screen.Home
+                home()
             }
         )
-        is Screen.History -> HistoryScreen(uid = s.uid, name = s.name, onBack = { screen = Screen.Home })
+        is Screen.History -> HistoryScreen(uid = s.uid, name = s.name, onBack = { back() })
+        Screen.Profile -> ProfileScreen(
+            circles = circles,
+            myPhoto = Repo.uid?.let { photos[it] },
+            onBack = { back() }
+        )
+        is Screen.Route -> RouteScreen(name = s.name, destLat = s.lat, destLng = s.lng, onBack = { back() })
+        Screen.Explore -> ExploreScreen(
+            onBack = { back() },
+            onRoute = { name, lat, lng -> go(Screen.Route(name, lat, lng)) },
+            onSavePlace = { name, lat, lng -> go(Screen.PlaceEditor(lat = lat, lng = lng, name = name)) }
+        )
     }
 }
 
@@ -208,6 +262,7 @@ private fun MapHome(
     circle: Circle,
     members: List<Member>,
     places: List<Place>,
+    photos: Map<String, Bitmap>,
     focus: FocusTarget?,
     onFocusHandled: () -> Unit,
     onSelectCircle: (String) -> Unit,
@@ -218,6 +273,7 @@ private fun MapHome(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val map = rememberMapView()
+    val vivid = MapStyles.vivid(AppSettings.mapType, LocalDarkTheme.current)
 
     var sharing by remember { mutableStateOf(Prefs.isSharing(ctx)) }
     var circleMenu by remember { mutableStateOf(false) }
@@ -225,6 +281,7 @@ private fun MapHome(
     var dialog by remember { mutableStateOf<HomeDialog?>(null) }
     var sendingSos by remember { mutableStateOf(false) }
     var fittedCircle by remember { mutableStateOf<String?>(null) }
+    var sheetUid by remember { mutableStateOf<String?>(null) }
 
     // Ajustes para funcionar com a tela desligada
     var needsBackground by remember { mutableStateOf(!Perms.hasBackground(ctx)) }
@@ -245,9 +302,9 @@ private fun MapHome(
     }
 
     // Desenha o mapa e decide para onde olhar
-    LaunchedEffect(members, places, focus) {
+    LaunchedEffect(members, places, focus, photos, vivid) {
         InfoWindow.closeAllInfoWindowsOn(map)
-        MapDraw.drawCircle(ctx, map, members, places)
+        MapDraw.drawCircle(ctx, map, members, places, photos, vivid) { uid -> sheetUid = uid }
         if (focus != null) {
             val target: GeoPoint? =
                 if (focus.lat != 0.0 || focus.lng != 0.0) GeoPoint(focus.lat, focus.lng)
@@ -344,6 +401,9 @@ private fun MapHome(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { onOpen(Screen.Explore) }) {
+                        Icon(Icons.Filled.Search, contentDescription = "Buscar lugares")
+                    }
                     IconButton(onClick = { onOpen(Screen.Feed) }) {
                         Icon(Icons.Filled.Notifications, contentDescription = "Atividade")
                     }
@@ -352,6 +412,11 @@ private fun MapHome(
                             Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções")
                         }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Perfil e ajustes") },
+                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                                onClick = { moreMenu = false; onOpen(Screen.Profile) }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Convidar pessoas") },
                                 leadingIcon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
@@ -426,6 +491,7 @@ private fun MapHome(
                     .fillMaxWidth()
             ) {
                 MapBox(map, Modifier.fillMaxSize())
+                MapCredits(Modifier.align(Alignment.BottomStart))
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -433,6 +499,7 @@ private fun MapHome(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    MapTypeButton()
                     SmallFloatingActionButton(
                         onClick = {
                             val located = members.filter { it.hasLocation }
@@ -463,10 +530,42 @@ private fun MapHome(
 
             MemberList(
                 members = members,
-                onFocus = { m -> MapDraw.focus(map, m.lat, m.lng) },
+                photos = photos,
+                onOpen = { m -> sheetUid = m.uid },
                 onHistory = { m -> onOpen(Screen.History(m.uid, m.name)) }
             )
         }
+    }
+
+    // Ficha da pessoa (toque na lista ou no marcador)
+    val sheetMember = members.firstOrNull { it.uid == sheetUid }
+    if (sheetMember != null) {
+        MemberSheet(
+            m = sheetMember,
+            photo = photos[sheetMember.uid],
+            isMe = sheetMember.uid == Repo.uid,
+            onDismiss = { sheetUid = null },
+            onShowOnMap = {
+                sheetUid = null
+                MapDraw.focus(map, sheetMember.lat, sheetMember.lng)
+            },
+            onRoute = {
+                sheetUid = null
+                onOpen(Screen.Route(sheetMember.name, sheetMember.lat, sheetMember.lng))
+            },
+            onOpenMaps = {
+                sheetUid = null
+                ExternalMaps.show(ctx, sheetMember.lat, sheetMember.lng, sheetMember.name)
+            },
+            onHistory = {
+                sheetUid = null
+                onOpen(Screen.History(sheetMember.uid, sheetMember.name))
+            },
+            onSavePlace = {
+                sheetUid = null
+                onOpen(Screen.PlaceEditor(lat = sheetMember.lat, lng = sheetMember.lng))
+            }
+        )
     }
 
     when (dialog) {
@@ -515,6 +614,75 @@ private fun MapHome(
         )
         null -> Unit
     }
+}
+
+@Composable
+private fun MemberSheet(
+    m: Member,
+    photo: Bitmap?,
+    isMe: Boolean,
+    onDismiss: () -> Unit,
+    onShowOnMap: () -> Unit,
+    onRoute: () -> Unit,
+    onOpenMaps: () -> Unit,
+    onHistory: () -> Unit,
+    onSavePlace: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                Avatar(m.name, m.uid, size = 56.dp, faded = isStale(m), photo = photo)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (isMe) "${m.name} (você)" else m.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        memberLine(m),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (m.battery >= 0) BatteryBadge(m.battery, m.charging)
+            }
+            Spacer(Modifier.height(12.dp))
+            if (m.hasLocation) {
+                SheetAction(Icons.Filled.MyLocation, "Ver no mapa", onShowOnMap)
+                if (!isMe) SheetAction(Icons.Filled.Directions, "Rota até ${m.name}", onRoute)
+                SheetAction(Icons.Filled.OpenInNew, "Abrir no Google Maps", onOpenMaps)
+                SheetAction(Icons.Filled.AddLocation, "Salvar este local como lugar", onSavePlace)
+            } else {
+                Text(
+                    "Ainda sem localização.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+            SheetAction(Icons.Filled.History, "Trajeto do dia", onHistory)
+        }
+    }
+}
+
+@Composable
+private fun SheetAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(label) },
+        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    )
 }
 
 @Composable
@@ -642,7 +810,8 @@ private fun PausedBanner(onResume: () -> Unit) {
 @Composable
 private fun MemberList(
     members: List<Member>,
-    onFocus: (Member) -> Unit,
+    photos: Map<String, Bitmap>,
+    onOpen: (Member) -> Unit,
     onHistory: (Member) -> Unit
 ) {
     val me = Repo.uid
@@ -676,8 +845,9 @@ private fun MemberList(
                 items(sorted, key = { it.uid }) { m ->
                     MemberRow(
                         m = m,
+                        photo = photos[m.uid],
                         isMe = m.uid == me,
-                        onClick = { if (m.hasLocation) onFocus(m) },
+                        onClick = { onOpen(m) },
                         onHistory = { onHistory(m) }
                     )
                 }
@@ -687,7 +857,7 @@ private fun MemberList(
 }
 
 @Composable
-private fun MemberRow(m: Member, isMe: Boolean, onClick: () -> Unit, onHistory: () -> Unit) {
+private fun MemberRow(m: Member, photo: Bitmap?, isMe: Boolean, onClick: () -> Unit, onHistory: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -695,7 +865,7 @@ private fun MemberRow(m: Member, isMe: Boolean, onClick: () -> Unit, onHistory: 
             .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Avatar(m.name, m.uid, faded = isStale(m))
+        Avatar(m.name, m.uid, faded = isStale(m), photo = photo)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(

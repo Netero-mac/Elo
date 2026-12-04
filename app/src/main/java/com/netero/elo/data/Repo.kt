@@ -1,6 +1,7 @@
 package com.netero.elo.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -14,6 +15,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.netero.elo.util.PhotoUtil
+import com.netero.elo.util.Photos
 import com.netero.elo.util.Prefs
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
@@ -103,6 +106,54 @@ object Repo {
             else -> e.message ?: "Erro no banco de dados."
         }
         else -> e.message ?: "Algo deu errado."
+    }
+
+    // ---------------- Perfil ----------------
+
+    fun userRef(userId: String): DocumentReference = users().document(userId)
+
+    /** Troca (ou remove, com null) a foto de perfil. A foto vai no perfil; os círculos só recebem a "versão". */
+    suspend fun setPhoto(circleIds: List<String>, photo: Bitmap?) {
+        val me = uid ?: return
+        val version = if (photo == null) 0L else System.currentTimeMillis()
+        val data: Map<String, Any> = if (photo == null) {
+            mapOf("photo" to FieldValue.delete(), "photoV" to 0L)
+        } else {
+            mapOf("photo" to PhotoUtil.toBase64(photo), "photoV" to version)
+        }
+        users().document(me).set(data, SetOptions.merge()).await()
+        if (photo != null) Photos.put(me, version, photo) else Photos.remove(me)
+        if (circleIds.isNotEmpty()) {
+            val batch = db.batch()
+            for (cid in circleIds) {
+                batch.set(
+                    circleRef(cid).collection("members").document(me),
+                    mapOf("photoV" to version),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+        }
+    }
+
+    suspend fun setName(ctx: Context, circleIds: List<String>, name: String) {
+        val me = uid ?: return
+        users().document(me).set(mapOf("name" to name), SetOptions.merge()).await()
+        auth.currentUser
+            ?.updateProfile(UserProfileChangeRequest.Builder().setDisplayName(name).build())
+            ?.await()
+        Prefs.setMyName(ctx, name)
+        if (circleIds.isNotEmpty()) {
+            val batch = db.batch()
+            for (cid in circleIds) {
+                batch.set(
+                    circleRef(cid).collection("members").document(me),
+                    mapOf("name" to name),
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+        }
     }
 
     // ---------------- Círculos ----------------
@@ -243,6 +294,12 @@ object Repo {
         ).await()
     }
 
+    suspend fun updatePlace(circleId: String, placeId: String, name: String, lat: Double, lng: Double, radius: Double) {
+        circleRef(circleId).collection("places").document(placeId).update(
+            mapOf("name" to name, "lat" to lat, "lng" to lng, "radius" to radius)
+        ).await()
+    }
+
     suspend fun deletePlace(circleId: String, placeId: String) {
         circleRef(circleId).collection("places").document(placeId).delete().await()
     }
@@ -307,20 +364,30 @@ object Repo {
         batch.commit()
     }
 
-    fun addHistoryPoint(lat: Double, lng: Double, accuracy: Double) {
+    /** Grava um lote de pontos do trajeto num documento só (economiza gravações). */
+    fun addHistoryChunk(points: List<HistoryPoint>) {
         val me = uid ?: return
+        if (points.isEmpty()) return
         users().document(me).collection("points").add(
-            mapOf("lat" to lat, "lng" to lng, "acc" to accuracy, "t" to System.currentTimeMillis())
+            mapOf(
+                "t" to points.first().t,
+                "tEnd" to points.last().t,
+                "pts" to points.map { mapOf("la" to it.lat, "lo" to it.lng, "t" to it.t, "a" to it.acc) }
+            )
         )
     }
 
     suspend fun history(memberUid: String, from: Long, to: Long): List<HistoryPoint> =
         users().document(memberUid).collection("points")
-            .whereGreaterThanOrEqualTo("t", from)
+            // um lote pode começar um pouco antes da meia-noite
+            .whereGreaterThanOrEqualTo("t", from - 15 * 60_000L)
             .whereLessThan("t", to)
             .orderBy("t")
             .get().await()
-            .documents.map { it.toHistoryPoint() }
+            .documents
+            .flatMap { it.toHistoryPoints() }
+            .filter { it.t in from until to }
+            .sortedBy { it.t }
 
     /** Apaga pontos com mais de 7 dias (o histórico guarda só a última semana). */
     fun cleanupOldHistory() {

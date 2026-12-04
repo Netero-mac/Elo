@@ -1,6 +1,7 @@
 package com.netero.elo
 
 import android.app.Application
+import com.netero.elo.ui.AppSettings
 import com.netero.elo.util.Notifications
 import org.osmdroid.config.Configuration
 import java.io.File
@@ -16,5 +17,6 @@ class EloApp : Application() {
         osm.setOsmdroidTileCache(File(base, "tiles"))
 
         Notifications.createChannels(this)
+        AppSettings.load(this)
     }
 }

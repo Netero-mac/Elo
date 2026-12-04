@@ -22,7 +22,8 @@ data class Member(
     val status: String,
     val sharing: Boolean,
     val updatedAt: Long,
-    val placeName: String
+    val placeName: String,
+    val photoV: Long = 0L
 ) {
     val hasLocation: Boolean get() = updatedAt > 0L && !(lat == 0.0 && lng == 0.0)
 }
@@ -59,7 +60,8 @@ data class CircleEvent(
     }
 }
 
-data class HistoryPoint(val lat: Double, val lng: Double, val t: Long)
+/** Um ponto do trajeto. acc = precisão do GPS em metros (0 = desconhecida). */
+data class HistoryPoint(val lat: Double, val lng: Double, val t: Long, val acc: Double = 0.0)
 
 // Conversões manuais (mais seguras que toObject com Kotlin)
 
@@ -89,7 +91,8 @@ fun DocumentSnapshot.toMember(): Member = Member(
     status = getString("status") ?: "",
     sharing = getBoolean("sharing") ?: true,
     updatedAt = long("updatedAt"),
-    placeName = getString("placeName") ?: ""
+    placeName = getString("placeName") ?: "",
+    photoV = long("photoV")
 )
 
 fun DocumentSnapshot.toPlace(): Place = Place(
@@ -111,8 +114,24 @@ fun DocumentSnapshot.toEvent(): CircleEvent = CircleEvent(
     createdAt = long("createdAt")
 )
 
-fun DocumentSnapshot.toHistoryPoint(): HistoryPoint = HistoryPoint(
-    lat = num("lat"),
-    lng = num("lng"),
-    t = long("t")
-)
+/**
+ * O histórico é gravado em lotes: cada documento tem uma lista "pts" com vários pontos.
+ * Documentos antigos (um ponto só, com lat/lng) continuam funcionando.
+ */
+fun DocumentSnapshot.toHistoryPoints(): List<HistoryPoint> {
+    val pts = get("pts") as? List<*>
+    if (pts != null) {
+        return pts.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            val la = (m["la"] as? Number)?.toDouble() ?: return@mapNotNull null
+            val lo = (m["lo"] as? Number)?.toDouble() ?: return@mapNotNull null
+            HistoryPoint(
+                lat = la,
+                lng = lo,
+                t = (m["t"] as? Number)?.toLong() ?: 0L,
+                acc = (m["a"] as? Number)?.toDouble() ?: 0.0
+            )
+        }
+    }
+    return listOf(HistoryPoint(num("lat"), num("lng"), long("t"), num("acc")))
+}

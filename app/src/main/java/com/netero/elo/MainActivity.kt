@@ -3,12 +3,15 @@ package com.netero.elo
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +36,7 @@ import com.netero.elo.ui.HomeScreen
 import com.netero.elo.ui.Load
 import com.netero.elo.ui.LoadingBox
 import com.netero.elo.ui.PermissionScreen
+import com.netero.elo.ui.isAppDark
 import com.netero.elo.ui.rememberLive
 import com.netero.elo.util.Notifications
 import com.netero.elo.util.Perms
@@ -54,7 +58,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
-            EloTheme { EloRoot(openRequest) }
+            val dark = isAppDark()
+            // Ícones da barra de status claros/escuros conforme o tema escolhido no app
+            DisposableEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    ) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.argb(0xE6, 0xFF, 0xFF, 0xFF),
+                        android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B)
+                    ) { dark }
+                )
+                onDispose { }
+            }
+            EloTheme(dark) {
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    EloRoot(openRequest)
+                }
+            }
         }
     }
 

@@ -22,6 +22,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.ListenerRegistration
 import com.netero.elo.data.CircleEvent
+import com.netero.elo.data.HistoryPoint
 import com.netero.elo.data.Place
 import com.netero.elo.data.Repo
 import com.netero.elo.data.toCircle
@@ -82,6 +83,13 @@ class LocationService : Service() {
     private var lastPlaces: Map<String, String> = emptyMap()
     private var lastHistory: Location? = null
     private var lastHistoryAt = 0L
+    private val historyBuffer = mutableListOf<HistoryPoint>()
+
+    // Modo rápido (em movimento): pontos a cada ~5-10 s para o trajeto seguir as ruas.
+    // Modo lento (parado): a cada ~1 min, para poupar bateria.
+    private var fastMode = false
+    private var lastFix: Location? = null
+    private var lastMovingAt = 0L
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -115,6 +123,7 @@ class LocationService : Service() {
     }
 
     override fun onDestroy() {
+        flushHistory()
         if (updating) fused.removeLocationUpdates(callback)
         updating = false
         circlesReg?.remove()
@@ -207,46 +216,78 @@ class LocationService : Service() {
 
     private fun applySharing() {
         val sharing = Prefs.isSharing(this)
-        if (sharing && !updating) startUpdates()
+        if (sharing && !updating) {
+            // ao (re)começar, envia a primeira posição sem esperar o intervalo
+            lastWrite = null
+            lastWriteAt = 0L
+            requestUpdates(fast = false)
+            fetchLastLocation()
+        }
         if (!sharing) {
             if (updating) {
                 fused.removeLocationUpdates(callback)
                 updating = false
             }
+            flushHistory()
             Repo.setSharingFlag(circleIds, false)
         }
         updateNotification()
     }
 
     @SuppressLint("MissingPermission")
-    private fun startUpdates() {
+    private fun requestUpdates(fast: Boolean) {
         if (!Perms.hasLocation(this)) return
-        // ao (re)começar, envia a primeira posição sem esperar o intervalo
-        lastWrite = null
-        lastWriteAt = 0L
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 60_000L)
-            .setMinUpdateIntervalMillis(20_000L)
-            .build()
+        val request = if (fast) {
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 8_000L)
+                .setMinUpdateIntervalMillis(4_000L)
+                .setMinUpdateDistanceMeters(8f)
+                .build()
+        } else {
+            LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 60_000L)
+                .setMinUpdateIntervalMillis(20_000L)
+                .build()
+        }
         try {
+            // pedir de novo com o mesmo callback substitui o pedido anterior
             fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
             updating = true
-            fused.lastLocation.addOnSuccessListener { loc -> if (loc != null) onLocation(loc) }
+            fastMode = fast
         } catch (_: SecurityException) {
             updating = false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun fetchLastLocation() {
+        try {
+            fused.lastLocation.addOnSuccessListener { loc -> if (loc != null) onLocation(loc) }
+        } catch (_: SecurityException) {
         }
     }
 
     private fun onLocation(loc: Location) {
         if (Repo.uid == null || !Prefs.isSharing(this)) return
         val now = System.currentTimeMillis()
+
+        // Em movimento? Ajusta a frequência do GPS.
+        val speed = if (loc.hasSpeed()) loc.speed else 0f
+        val jump = lastFix?.distanceTo(loc) ?: 0f
+        val moving = speed >= 1.0f || (jump > 40f && loc.accuracy < 40f)
+        lastFix = loc
+        if (moving) lastMovingAt = now
+        if (moving && !fastMode) requestUpdates(fast = true)
+        else if (!moving && fastMode && now - lastMovingAt > 3 * 60_000L) requestUpdates(fast = false)
+
         val places = checkPlaces(loc)
         val status = Geo.statusFor(loc)
         val moved = lastWrite?.distanceTo(loc) ?: Float.MAX_VALUE
+        val sinceWrite = now - lastWriteAt
 
-        val shouldWrite = moved >= 25f ||
-            now - lastWriteAt >= 3 * 60_000L ||
-            status != lastStatus ||
-            places != lastPlaces
+        // Posição para o círculo: no máximo a cada 30 s em movimento (economiza o plano grátis)
+        val shouldWrite = (moved >= 25f && sinceWrite >= 30_000L) ||
+            sinceWrite >= 3 * 60_000L ||
+            places != lastPlaces ||
+            (status != lastStatus && sinceWrite >= 15_000L)
 
         if (shouldWrite && circleIds.isNotEmpty()) {
             val (battery, charging) = Geo.battery(this)
@@ -257,7 +298,7 @@ class LocationService : Service() {
                     "lat" to loc.latitude,
                     "lng" to loc.longitude,
                     "accuracy" to loc.accuracy.toDouble(),
-                    "speed" to (if (loc.hasSpeed()) loc.speed.toDouble() else 0.0),
+                    "speed" to speed.toDouble(),
                     "battery" to battery,
                     "charging" to charging,
                     "status" to status,
@@ -272,12 +313,24 @@ class LocationService : Service() {
             lastPlaces = places
         }
 
-        val movedSinceHistory = lastHistory?.distanceTo(loc) ?: Float.MAX_VALUE
-        if (loc.accuracy <= 100f && (movedSinceHistory >= 40f || now - lastHistoryAt >= 15 * 60_000L)) {
-            Repo.addHistoryPoint(loc.latitude, loc.longitude, loc.accuracy.toDouble())
-            lastHistory = loc
-            lastHistoryAt = now
+        // Histórico: só pontos precisos; a cada 20 m em movimento ou 10 min parado
+        if (loc.accuracy <= 35f) {
+            val movedSinceHistory = lastHistory?.distanceTo(loc) ?: Float.MAX_VALUE
+            if (movedSinceHistory >= 20f || now - lastHistoryAt >= 10 * 60_000L) {
+                historyBuffer += HistoryPoint(loc.latitude, loc.longitude, now, loc.accuracy.toDouble())
+                lastHistory = loc
+                lastHistoryAt = now
+            }
         }
+        val oldest = historyBuffer.firstOrNull()?.t
+        if (historyBuffer.size >= 30 || (oldest != null && now - oldest >= 2 * 60_000L)) flushHistory()
+    }
+
+    /** Envia os pontos guardados de uma vez (um documento por lote). */
+    private fun flushHistory() {
+        if (historyBuffer.isEmpty()) return
+        Repo.addHistoryChunk(historyBuffer.toList())
+        historyBuffer.clear()
     }
 
     /**

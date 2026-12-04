@@ -2,6 +2,10 @@
 
 package com.netero.elo.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,24 +14,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -38,6 +50,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,19 +66,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.netero.elo.data.Circle
 import com.netero.elo.data.Place
 import com.netero.elo.data.Repo
+import com.netero.elo.util.GeoResult
+import com.netero.elo.util.Geocode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
 import org.osmdroid.events.ZoomEvent
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.overlay.MapEventsOverlay
 
 @Composable
-fun PlacesScreen(circle: Circle, places: List<Place>, onBack: () -> Unit, onAdd: () -> Unit) {
+fun PlacesScreen(
+    circle: Circle,
+    places: List<Place>,
+    onBack: () -> Unit,
+    onAdd: () -> Unit,
+    onEdit: (Place) -> Unit
+) {
     val scope = rememberCoroutineScope()
     var toDelete by remember { mutableStateOf<Place?>(null) }
 
@@ -96,7 +124,7 @@ fun PlacesScreen(circle: Circle, places: List<Place>, onBack: () -> Unit, onAdd:
                 items(places, key = { it.id }) { p ->
                     ListItem(
                         headlineContent = { Text(p.name) },
-                        supportingContent = { Text("Área de ${p.radius.toInt()} m ao redor") },
+                        supportingContent = { Text("Área de ${p.radius.toInt()} m · toque para editar") },
                         leadingContent = {
                             Icon(Icons.Filled.Place, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
@@ -105,7 +133,8 @@ fun PlacesScreen(circle: Circle, places: List<Place>, onBack: () -> Unit, onAdd:
                                 Icon(Icons.Filled.Delete, contentDescription = "Apagar ${p.name}")
                             }
                         },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { onEdit(p) }
                     )
                 }
             }
@@ -131,22 +160,47 @@ fun PlacesScreen(circle: Circle, places: List<Place>, onBack: () -> Unit, onAdd:
     }
 }
 
+/**
+ * Criar ou editar um lugar. O ponto exato é o centro da mira: arraste o mapa,
+ * toque num ponto para ir até ele ou busque o endereço.
+ */
 @Composable
-fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
+fun PlaceEditorScreen(
+    circle: Circle,
+    existing: Place?,
+    startLat: Double,
+    startLng: Double,
+    startName: String,
+    onBack: () -> Unit
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val map = rememberMapView()
     val preview = remember(map) { MapDraw.previewCircle(map) }
 
-    var name by rememberSaveable { mutableStateOf("") }
-    var radius by rememberSaveable { mutableStateOf(150.0) }
+    var name by rememberSaveable { mutableStateOf(existing?.name ?: startName) }
+    var radius by rememberSaveable { mutableStateOf(existing?.radius ?: 100.0) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val currentRadius by rememberUpdatedState(radius)
 
-    // Círculo laranja que acompanha o centro do mapa
+    var query by rememberSaveable { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<GeoResult>>(emptyList()) }
+
+    // Círculo laranja acompanha o centro; tocar no mapa leva a mira até o ponto tocado
     DisposableEffect(map) {
         map.overlays.add(preview)
+        val taps = MapEventsOverlay(object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                if (p != null) map.controller.animateTo(p)
+                return true
+            }
+
+            override fun longPressHelper(p: GeoPoint?): Boolean = false
+        })
+        map.overlays.add(taps)
         val listener = object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean {
                 MapDraw.updatePreview(map, preview, currentRadius)
@@ -159,15 +213,38 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
             }
         }
         map.addMapListener(listener)
-        onDispose { map.removeMapListener(listener) }
+        onDispose {
+            map.removeMapListener(listener)
+            map.overlays.remove(taps)
+        }
     }
     LaunchedEffect(radius) { MapDraw.updatePreview(map, preview, radius) }
     LaunchedEffect(Unit) {
-        val here = currentLocation(ctx)
-        if (here != null) {
-            MapDraw.focus(map, here.latitude, here.longitude, 17.0)
-            delay(900)
-            MapDraw.updatePreview(map, preview, currentRadius)
+        when {
+            existing != null -> MapDraw.focus(map, existing.lat, existing.lng, 18.5)
+            startLat != 0.0 || startLng != 0.0 -> MapDraw.focus(map, startLat, startLng, 18.5)
+            else -> currentLocation(ctx)?.let { MapDraw.focus(map, it.latitude, it.longitude, 18.0) }
+        }
+        delay(900)
+        MapDraw.updatePreview(map, preview, currentRadius)
+    }
+
+    fun search() {
+        val q = query.trim()
+        if (q.length < 3) return
+        focusManager.clearFocus()
+        searching = true
+        error = null
+        scope.launch {
+            try {
+                val box = map.boundingBox
+                results = Geocode.search(q, doubleArrayOf(box.lonWest, box.latNorth, box.lonEast, box.latSouth))
+                if (results.isEmpty()) error = "Nenhum endereço encontrado. Tente com o nome da cidade."
+            } catch (e: Exception) {
+                error = Repo.friendlyError(e)
+            } finally {
+                searching = false
+            }
         }
     }
 
@@ -182,7 +259,11 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
         saving = true
         scope.launch {
             try {
-                Repo.addPlace(circle.id, n, center.latitude, center.longitude, radius)
+                if (existing != null) {
+                    Repo.updatePlace(circle.id, existing.id, n, center.latitude, center.longitude, radius)
+                } else {
+                    Repo.addPlace(circle.id, n, center.latitude, center.longitude, radius)
+                }
                 onBack()
             } catch (e: Exception) {
                 error = Repo.friendlyError(e)
@@ -192,7 +273,9 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
         }
     }
 
-    Scaffold(topBar = { BackTopBar("Novo lugar · ${circle.name}", onBack) }) { inner ->
+    Scaffold(
+        topBar = { BackTopBar(if (existing != null) "Editar lugar" else "Novo lugar · ${circle.name}", onBack) }
+    ) { inner ->
         Column(
             Modifier
                 .fillMaxSize()
@@ -205,42 +288,110 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
                     .fillMaxWidth()
             ) {
                 MapBox(map, Modifier.fillMaxSize())
+                MapCredits(Modifier.align(Alignment.BottomStart))
+
+                // Mira: o ponto do meio é exatamente onde o lugar fica
                 Icon(
                     Icons.Filled.LocationOn,
                     contentDescription = null,
                     tint = Coral,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .offset(y = (-20).dp)
+                        .offset(y = (-22).dp)
                         .size(40.dp)
                 )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(10.dp)
+                        .background(Coral, CircleShape)
+                        .border(2.dp, Color.White, CircleShape)
+                )
+
+                // Busca de endereço
+                Column(
+                    Modifier
                         .align(Alignment.TopCenter)
-                        .padding(12.dp)
+                        .fillMaxWidth()
+                        .padding(10.dp)
                 ) {
-                    Text(
-                        "Arraste o mapa até o pino ficar no lugar",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
-                SmallFloatingActionButton(
-                    onClick = {
-                        scope.launch {
-                            val here = currentLocation(ctx)
-                            if (here != null) MapDraw.focus(map, here.latitude, here.longitude, 17.0)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        shadowElevation = 3.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ) {
+                        TextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text("Buscar endereço ou lugar") },
+                            singleLine = true,
+                            leadingIcon = {
+                                if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Filled.Search, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = ""; results = emptyList() }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Limpar")
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { search() }),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (results.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            shadowElevation = 3.dp,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                                items(results) { r ->
+                                    ListItem(
+                                        headlineContent = { Text(r.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        supportingContent = {
+                                            if (r.subtitle.isNotBlank()) Text(r.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        },
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        modifier = Modifier.clickable {
+                                            results = emptyList()
+                                            MapDraw.focus(map, r.lat, r.lng, 18.5)
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                }
+                            }
                         }
-                    },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    modifier = Modifier
+                    }
+                }
+
+                Column(
+                    Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(16.dp)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Filled.MyLocation, contentDescription = "Minha localização")
+                    MapTypeButton()
+                    SmallFloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                val here = currentLocation(ctx)
+                                if (here != null) MapDraw.focus(map, here.latitude, here.longitude, 18.5)
+                            }
+                        },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ) {
+                        Icon(Icons.Filled.MyLocation, contentDescription = "Minha localização")
+                    }
                 }
             }
 
@@ -250,6 +401,11 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    "Arraste o mapa ou toque num ponto. Use o satélite para acertar a casa.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(30) },
@@ -259,8 +415,11 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Tamanho da área", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(100.0, 150.0, 250.0, 500.0).forEach { r ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    listOf(50.0, 100.0, 150.0, 250.0, 500.0).forEach { r ->
                         FilterChip(
                             selected = radius == r,
                             onClick = { radius = r },
@@ -275,7 +434,7 @@ fun AddPlaceScreen(circle: Circle, onBack: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
-                ) { Text(if (saving) "Salvando…" else "Salvar lugar") }
+                ) { Text(if (saving) "Salvando…" else if (existing != null) "Salvar alterações" else "Salvar lugar") }
             }
         }
     }

@@ -2,6 +2,18 @@
 
 package com.netero.elo.ui
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import com.netero.elo.util.Photos
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,7 +91,19 @@ fun BackTopBar(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-fun Avatar(name: String, uid: String, size: Dp = 44.dp, faded: Boolean = false) {
+fun Avatar(name: String, uid: String, size: Dp = 44.dp, faded: Boolean = false, photo: Bitmap? = null) {
+    if (photo != null) {
+        Image(
+            bitmap = photo.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .alpha(if (faded) 0.5f else 1f)
+        )
+        return
+    }
     val base = Color(MapDraw.colorFor(uid))
     Box(
         modifier = Modifier
@@ -95,6 +119,31 @@ fun Avatar(name: String, uid: String, size: Dp = 44.dp, faded: Boolean = false) 
             fontSize = (size.value * 0.42f).sp
         )
     }
+}
+
+/** Carrega as fotos de perfil das pessoas (só baixa de novo quando a foto muda). */
+@Composable
+fun rememberPhotos(members: List<Member>): Map<String, Bitmap> {
+    val ctx = LocalContext.current
+    val wanted = members.filter { it.photoV > 0L }.map { it.uid to it.photoV }
+    var photos by remember {
+        mutableStateOf(
+            wanted.mapNotNull { (uid, v) -> Photos.cached(uid, v)?.let { uid to it } }.toMap()
+        )
+    }
+    LaunchedEffect(wanted) {
+        val result = mutableMapOf<String, Bitmap>()
+        for ((uid, v) in wanted) {
+            val bmp = try {
+                Photos.load(ctx, uid, v)
+            } catch (_: Exception) {
+                null
+            }
+            if (bmp != null) result[uid] = bmp
+        }
+        photos = result
+    }
+    return photos
 }
 
 fun initialOf(name: String): String =
