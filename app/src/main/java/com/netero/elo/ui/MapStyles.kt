@@ -1,6 +1,8 @@
 package com.netero.elo.ui
 
 import android.content.Context
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,43 +22,71 @@ import org.osmdroid.tileprovider.MapTileProviderBasic
 import org.osmdroid.tileprovider.tilesource.ITileSource
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.TilesOverlay
 
 /**
  * Fontes de mapa:
- *  - Padrão claro: OpenStreetMap
- *  - Padrão escuro: CARTO Dark Matter (dados do OpenStreetMap)
+ *  - Padrão: OpenStreetMap (no modo escuro, com filtro de cores noturno)
  *  - Satélite: Esri World Imagery, com nomes de ruas e lugares por cima
  */
 object MapStyles {
 
     /** Esri usa a ordem z/y/x na URL. */
-    private class EsriSource(name: String, path: String, maxZoom: Int) : OnlineTileSourceBase(
-        name, 0, maxZoom, 256, "",
-        arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/$path/MapServer/tile/"),
-        "© Esri"
-    ) {
+    private class EsriSource(name: String, path: String, maxZoom: Int, private val query: String = "") :
+        OnlineTileSourceBase(
+            name, 0, maxZoom, 256, "",
+            arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/$path/MapServer/tile/"),
+            "© Esri"
+        ) {
         override fun getTileURLString(pMapTileIndex: Long): String =
             baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
-                MapTileIndex.getY(pMapTileIndex) + "/" + MapTileIndex.getX(pMapTileIndex)
+                MapTileIndex.getY(pMapTileIndex) + "/" + MapTileIndex.getX(pMapTileIndex) + query
     }
 
-    private val satellite: ITileSource = EsriSource("EsriImagery", "World_Imagery", 19)
+    // blankTile=false: onde não há foto nesse zoom, a Esri responde "não existe" em vez da imagem
+    // "Map data not yet available"; aí o mapa amplia a foto do zoom de cima.
+    // (nome novo para não reaproveitar do cache as imagens "not available" já baixadas)
+    private val satellite: ITileSource = EsriSource("EsriImagery2", "World_Imagery", 19, "?blankTile=false")
     private val roads: ITileSource = EsriSource("EsriRoads", "Reference/World_Transportation", 19)
     private val places: ITileSource = EsriSource("EsriPlaces", "Reference/World_Boundaries_and_Places", 19)
 
-    private val dark: ITileSource = XYTileSource(
-        "CartoDark", 0, 20, 256, ".png",
-        arrayOf(
-            "https://a.basemaps.cartocdn.com/dark_all/",
-            "https://b.basemaps.cartocdn.com/dark_all/",
-            "https://c.basemaps.cartocdn.com/dark_all/"
-        ),
-        "© OpenStreetMap © CARTO"
-    )
+    /**
+     * Mapa escuro sem precisar de chave: o próprio OpenStreetMap com as cores invertidas
+     * e o matiz girado 180° (a água continua azulada e o verde continua verde), um pouco mais apagado.
+     */
+    private val nightFilter: ColorMatrixColorFilter by lazy {
+        val invert = ColorMatrix(
+            floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val hue180 = ColorMatrix(
+            floatArrayOf(
+                -0.574f, 1.430f, 0.144f, 0f, 0f,
+                0.426f, 0.430f, 0.144f, 0f, 0f,
+                0.426f, 1.430f, -0.856f, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val soften = ColorMatrix().apply { setSaturation(0.7f) }
+        val dim = ColorMatrix(
+            floatArrayOf(
+                0.88f, 0f, 0f, 0f, 10f,
+                0f, 0.90f, 0f, 0f, 12f,
+                0f, 0f, 0.94f, 0f, 14f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        invert.postConcat(hue180)
+        invert.postConcat(soften)
+        invert.postConcat(dim)
+        ColorMatrixColorFilter(invert)
+    }
 
     private fun labels(ctx: Context, source: ITileSource): TilesOverlay {
         val provider = MapTileProviderBasic(ctx.applicationContext, source)
@@ -72,21 +102,23 @@ object MapStyles {
         old.forEach { it.onDetach(map) }
         map.overlays.removeAll(old)
 
+        val tiles = map.overlayManager.tilesOverlay
         when (type) {
-            MapType.STANDARD -> map.setTileSource(if (darkTheme) dark else TileSourceFactory.MAPNIK)
+            MapType.STANDARD -> {
+                map.setTileSource(TileSourceFactory.MAPNIK)
+                tiles.setColorFilter(if (darkTheme) nightFilter else null)
+                // no modo escuro o filtro também inverte o fundo de "carregando"
+                tiles.setLoadingBackgroundColor(0xFFF2EFE9.toInt())
+                tiles.setLoadingLineColor(0xFFE4DED5.toInt())
+            }
             MapType.SATELLITE -> {
                 map.setTileSource(satellite)
+                tiles.setColorFilter(null)
+                tiles.setLoadingBackgroundColor(0xFF1B201E.toInt())
+                tiles.setLoadingLineColor(0xFF2C3230.toInt())
                 map.overlays.add(0, labels(ctx, places))
                 map.overlays.add(0, labels(ctx, roads))
             }
-        }
-        val tiles = map.overlayManager.tilesOverlay
-        if (darkTheme || type == MapType.SATELLITE) {
-            tiles.setLoadingBackgroundColor(0xFF1B201E.toInt())
-            tiles.setLoadingLineColor(0xFF2C3230.toInt())
-        } else {
-            tiles.setLoadingBackgroundColor(0xFFF2EFE9.toInt())
-            tiles.setLoadingLineColor(0xFFE4DED5.toInt())
         }
         map.invalidate()
     }
@@ -96,12 +128,11 @@ object MapStyles {
 
     fun credits(type: MapType, darkTheme: Boolean): String = when {
         type == MapType.SATELLITE -> "Imagens © Esri · © OpenStreetMap"
-        darkTheme -> "© OpenStreetMap © CARTO"
         else -> "© OpenStreetMap"
     }
 }
 
-/** Créditos do mapa (pedidos pelo OpenStreetMap, CARTO e Esri). */
+/** Créditos do mapa (pedidos pelo OpenStreetMap e pela Esri). */
 @Composable
 fun MapCredits(modifier: Modifier = Modifier) {
     Surface(

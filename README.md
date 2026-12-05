@@ -27,7 +27,7 @@ só aparece no mapa quem entrou no círculo com o próprio celular.
 | Para quê | Serviço |
 |---|---|
 | Mapa padrão | OpenStreetMap |
-| Mapa escuro | CARTO Dark Matter |
+| Mapa escuro | OpenStreetMap com filtro de cores noturno |
 | Satélite e nomes de ruas | Esri World Imagery / Reference |
 | Trajeto ajustado às ruas | OSRM (router.project-osrm.org) |
 | Rotas de carro e a pé | routing.openstreetmap.de |
